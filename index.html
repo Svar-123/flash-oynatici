@@ -143,6 +143,27 @@ async function draw(){const l=$('list'),gs=(await all()).reverse();l.textContent
   s.textContent=g.demo?'Uçağı yön tuşlarıyla sür, Boşluk ile döndür':(g.size/1048576).toFixed(1).replace('.',',')+' MB'+(g.files.length>1?', '+g.files.length+' dosya':'');p.append(b,s);p.onclick=()=>start(g);c.append(p);
   if(!g.demo){const m=document.createElement('button');m.className='d';m.textContent='Modlar';m.onclick=()=>openMods(g);c.append(m);const d=document.createElement('button');d.className='d';d.textContent='Sil';d.onclick=async()=>{if(d.textContent==='Sil'){d.textContent='Emin misin?';setTimeout(()=>d.textContent='Sil',3000)}else{await del(g.id);draw()}};c.append(d)}l.append(c)}}
 
+/* Wide view: the game only paints 700px of its stage. On a copy in memory, widen its masks and add
+   mirrored copies of its background on both sides, so a wide screen is filled without cropping. */
+async function widen(buf){const u=new Uint8Array(buf);let b;if(u[0]===67)b=new Uint8Array(await new Response(new Blob([u.subarray(8)]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer());else if(u[0]===70)b=u.subarray(8);else return null;
+ const dv=(x)=>new DataView(x.buffer,x.byteOffset,x.byteLength),start=((5+4*(b[0]>>3)+7)>>3)+4;
+ const read=(x,p)=>{const v=dv(x),o=[];while(p<x.length){const c=v.getUint16(p,true);let l=c&63;p+=2;if(l===63){l=v.getUint32(p,true);p+=4}o.push([c>>6,x.subarray(p,p+l)]);p+=l}return o};
+ const cat=a=>{const o=new Uint8Array(a.reduce((n,x)=>n+x.length,0));let p=0;for(const x of a){o.set(x,p);p+=x.length}return o};
+ const tag=(t,d)=>{const h=new Uint8Array(6),v=new DataView(h.buffer);v.setUint16(0,t<<6|63,true);v.setUint32(2,d.length,true);return cat([h,d])};
+ const mat=(sx,tx)=>{let s='1'+(20).toString(2).padStart(5,'0');const f=(n,w)=>(n&(2**w-1)).toString(2).padStart(w,'0');s+=f(sx*65536,20)+f(65536,20)+'0'+f(17,5)+f(tx*20,17)+f(0,17);s=s.padEnd(Math.ceil(s.length/8)*8,'0');return Uint8Array.from(s.match(/.{8}/g),x=>parseInt(x,2))};
+ const tags=read(b,start),sym={};
+ for(const[t,x]of tags)if(t===76){const v=dv(x);let n=v.getUint16(0,true),p=2;while(n--){const id=v.getUint16(p,true);let e=p+2;while(x[e])e++;sym[new TextDecoder().decode(x.subarray(p+2,e))]=id;p=e+1}}
+ if(!sym.ScreenMask||!sym.Background)return null;
+ const flash=new Set;const place=(d,ch,m)=>{const o=new Uint8Array(5);o[0]=m?6:3;o[1]=d&255;o[2]=d>>8;o[3]=ch&255;o[4]=ch>>8;return tag(26,m?cat([o,m]):o)};
+ for(const[t,x]of tags)if(t===39&&dv(x).getUint16(0,true)===sym['obj.ScreenEffects'])for(const[k,y]of read(x,4))if(k===26&&y[0]&2)flash.add(dv(y).getUint16(3,true));
+ const out=tags.map(([t,x])=>{if(t!==39)return tag(t,x);const id=dv(x).getUint16(0,true),mirror=id===sym.Background||id===sym.MenuBackground,wide=id===sym.ScreenMask||flash.has(id);if(!mirror&&!wide)return tag(t,x);
+  const o=[x.subarray(0,4)];for(const[k,y]of read(x,4)){
+   if(wide&&k===26&&(y[0]&6)===6&&!(y[0]&1)){let p=5;/* old identity matrix: 00000 bits, one byte */const n=y[p]>>1&31;p+=(2+5+2*n+7)>>3;o.push(tag(26,cat([y.subarray(0,5),mat(3,-700),y.subarray(p)])))}
+   else{o.push(tag(k,y));if(mirror&&k===26&&y[0]&2){const ch=dv(y).getUint16(3,true),first=!(y[0]&1);o.push(place(101,ch,first&&mat(-1,1)),place(102,ch,first&&mat(-1,1399)))}
+    if(mirror&&k===28)for(const d of [101,102])o.push(tag(28,new Uint8Array([d,0])))}}
+  return tag(39,cat(o))});
+ const body=cat([b.subarray(0,start),...out]),h=new Uint8Array(8);h.set([70,87,83,u[3]]);new DataView(h.buffer).setUint32(4,body.length+8,true);return cat([h,body]).buffer}
+
 let cur=null,player=null;const held=new Map;
 const fire=(k,type)=>{if(!player)return;const[key,code,kc]=KEYS[k];const e=new KeyboardEvent(type,{key,code,keyCode:kc,which:kc,bubbles:true,cancelable:true,composed:true});player.dispatchEvent(e)};
 const press=k=>{const n=held.get(k)||0;held.set(k,n+1);if(!n){player?.focus({preventScroll:true});fire(k,'keydown')}};
@@ -162,21 +183,26 @@ $('mfile').onchange=async e=>{const fs=[...e.target.files];e.target.value='';let
   for(const x of h[0]===80&&h[1]===75?await unzip(d):[{name:f.name,data:d}]){x.name=dir+x.name;const i=mg.files.findIndex(y=>y.name.toLowerCase()===x.name.toLowerCase());if(i<0)mg.files.push(x);else{x.name=mg.files[i].name;mg.files[i]=x}n++}}catch(er){bad.push(f.name+': '+er.message)}
  await keep();$('mmsg').textContent=[n?n+' dosya eklendi.':'',...bad].join(' ')};
 
-function start(g){if(g.set.v!==2)g.set={...DEF,...g.set,pad:false,v:2};if(g.set.touch===undefined){/* older saves; wheel-zoom games get in-game pinch */
-  const sdt=/deepthroat|sdt/i.test(g.name+g.main);g.set={...g.set,touch:'gez',pinch:sdt?'oyun':'resim',mk:sdt?'O':''};put(g).catch(()=>{})}
+const isSdt=g=>/deepthroat|sdt/i.test(g.name+g.main);
+async function start(g){if(isSdt(g)&&g.set.wide===undefined&&g.set.v)g.set={...g.set,fit:'genis',wide:1};if(g.set.v!==2)g.set={...DEF,...g.set,pad:false,v:2};if(g.set.touch===undefined){/* older saves; wheel-zoom games get in-game pinch */
+  const sdt=isSdt(g);g.set={...g.set,touch:'gez',pinch:sdt?'oyun':'resim',mk:sdt?'O':''};put(g).catch(()=>{})}
  cur=g;menuOpen=false;view={z:1,x:0,y:0};place();$('top').classList.remove('open');files=g.files;missing.clear();const s=g.set;ratio=+s.res;$('home').hidden=true;$('play').hidden=false;$('set').hidden=true;layout();stop();
  player=window.RufflePlayer.newest().createPlayer();$('stage').append(player);
  const dir=g.main.includes('/')?g.main.slice(0,g.main.lastIndexOf('/')+1):'';
- const c={data:g.files.find(f=>f.name===g.main).data.slice(0),swfFileName:g.main.split('/').pop(),base:new URL('oyun/'+g.id+'/'+dir,document.baseURI).href,autoplay:'on',unmuteOverlay:'visible',letterbox:'on',scale:s.fit,forceScale:true,splashScreen:false,quality:s.res==='1'?'low':s.res==='3'?'high':'medium',allowScriptAccess:false,openUrlMode:'confirm',contextMenu:'off',warnOnUnsupportedContent:false,showSwfDownload:false};
+ const me=player;let data=g.files.find(f=>f.name===g.main).data.slice(0),wide=null;
+ if(s.fit==='genis'){try{wide=await widen(data)}catch(e){console.error(e)}if(me!==player)return;if(!wide)s.fit='showAll';layout()}
+ const c={data:wide||data,swfFileName:g.main.split('/').pop(),base:new URL('oyun/'+g.id+'/'+dir,document.baseURI).href,autoplay:'on',unmuteOverlay:'visible',letterbox:wide?'off':'on',scale:wide?'showAll':s.fit,forceScale:true,splashScreen:false,quality:s.res==='1'?'low':s.res==='3'?'high':'medium',allowScriptAccess:false,openUrlMode:'confirm',contextMenu:'off',warnOnUnsupportedContent:false,showSwfDownload:false};
  if(+s.fps)c.frameRate=+s.fps;if(s.ren)c.preferredRenderer=s.ren;
- const me=player,api=me.ruffle?me.ruffle():me;Promise.resolve(api.load(c)).then(()=>me===player&&me.focus({preventScroll:true})).catch(e=>{quit();say('Oyun açılamadı: '+(e.message||e))})}
+ const api=me.ruffle?me.ruffle():me;Promise.resolve(api.load(c)).then(()=>me===player&&me.focus({preventScroll:true})).catch(e=>{quit();say('Oyun açılamadı: '+(e.message||e))})}
 function stop(){releaseAll();if(player){player.remove();player=null}}
 function quit(){stop();cur=files=null;$('play').hidden=true;$('home').hidden=false;say(missing.size?'Oyun şu dosyaları aradı ama bulamadı: '+[...missing].slice(0,5).join(', ')+'. Hepsini aynı ZIP içine koy.':'')}
 
 /* Touch acts as a mouse whose cursor stays where the finger left it, so hover menus stay open. */
 let menuOpen=false,view={z:1,x:0,y:0};
 const canvas=()=>player?.shadowRoot?.querySelector('canvas');
-const mouse=(type,x,y,btn=0)=>{const c=canvas();if(!c)return;c.dispatchEvent(new PointerEvent(type,{clientX:x,clientY:y,pointerId:1,pointerType:'mouse',isPrimary:true,button:type==='pointermove'?-1:0,buttons:btn,bubbles:true,cancelable:true,composed:true}))};
+const mouse=(type,x,y,btn=0)=>{const c=canvas();if(!c)return;
+ if(cur?.set.fit==='genis'&&view.z===1){/* side areas act as the edge of the original frame */const q=$('stage').getBoundingClientRect(),t=$('play').classList.contains('rot'),h=(t?q.width:q.height)*7/12-1,m=t?q.top+q.height/2:q.left+q.width/2,k=v=>Math.min(m+h,Math.max(m-h,v));if(t)y=k(y);else x=k(x)}
+ c.dispatchEvent(new PointerEvent(type,{clientX:x,clientY:y,pointerId:1,pointerType:'mouse',isPrimary:true,button:type==='pointermove'?-1:0,buttons:btn,bubbles:true,cancelable:true,composed:true}))};
 const wheel=(up,x,y)=>canvas()?.dispatchEvent(new WheelEvent('wheel',{deltaY:up?-100:100,deltaMode:0,clientX:x,clientY:y,bubbles:true,cancelable:true,composed:true}));
 /* Point given as a fraction of the picture, correct when the page is turned sideways. */
 const at=(fx,fy)=>{const r=$('stage').getBoundingClientRect();return $('play').classList.contains('rot')?[r.right-fy*r.width,r.top+fx*r.height]:[r.left+fx*r.width,r.top+fy*r.height]};
@@ -216,7 +242,7 @@ document.addEventListener('gesturestart',e=>e.preventDefault());
 
 function layout(){if(!cur)return;const s=cur.set,z=s.size/100,P=innerHeight>innerWidth,d=(P?Math.min(170,innerWidth*.42):Math.min(150,innerWidth*.18))*z,q=(P?70:58)*z,dp=$('dp');
  $('pad').hidden=!s.pad;$('stage').style.bottom=P&&!s.pad?'0':'';
- $('play').classList.toggle('full',!s.pad);$('play').classList.toggle('rot',P&&!s.pad);$('gm').hidden=!s.mk;$('mode').textContent=s.touch==='gez'?'Parmak: gezdir':'Parmak: sürükle';$('fit').textContent={showAll:'Doldur',noBorder:'Esnet',exactFit:'Sığdır'}[s.fit];
+ $('play').classList.toggle('full',!s.pad);$('play').classList.toggle('rot',P&&!s.pad);$('gm').hidden=!s.mk;$('mode').textContent=s.touch==='gez'?'Parmak: gezdir':'Parmak: sürükle';$('fit').textContent={genis:'Sığdır',showAll:'Doldur',noBorder:'Esnet',exactFit:isSdt(cur)?'Geniş':'Sığdır'}[s.fit];
  const L='calc(14px + env(safe-area-inset-left))',R=x=>`calc(${14+x}px + env(safe-area-inset-right))`,B=y=>`calc(${(P?30:16)+y}px + env(safe-area-inset-bottom))`;
  dp.style.cssText=`width:${d}px;height:${d}px;left:${L};bottom:${B(P?q*.3:8)}`;
  [...dp.children].forEach((a,i)=>a.style.cssText=[`top:8px`,`right:8px`,`bottom:8px`,`left:8px`][i]);
@@ -231,7 +257,7 @@ $('set').oninput=()=>{const s=cur.set;s.dir=$('s-dir').value;s.size=+$('s-size')
 $('close').onclick=()=>{$('set').hidden=true;player?.focus({preventScroll:true})};$('apply').onclick=()=>start(cur);
 $('mode').onclick=()=>{cur.set.touch=cur.set.touch==='gez'?'bas':'gez';layout();save()};
 $('gm').onclick=()=>{$('top').classList.remove('open');menuOpen=!menuOpen;if(menuOpen){const k=cur.set.mk;press(k);setTimeout(()=>release(k),80);/* nudge the cursor so the menu notices it while sliding up */for(let i=0;i<9;i++)setTimeout(()=>mouse('pointermove',...at(i%2?.5:.503,.9)),i*150)}else mouse('pointermove',...at(.5,.08));cur.set.touch=menuOpen?'bas':'gez';layout()};
-$('menu').onclick=()=>$('top').classList.toggle('open');$('fit').onclick=()=>{cur.set.fit={showAll:'noBorder',noBorder:'exactFit',exactFit:'showAll'}[cur.set.fit];save();start(cur)};
+$('menu').onclick=()=>$('top').classList.toggle('open');$('fit').onclick=()=>{cur.set.fit={genis:'showAll',showAll:'noBorder',noBorder:'exactFit',exactFit:isSdt(cur)?'genis':'showAll'}[cur.set.fit];save();start(cur)};
 $('hide').onclick=()=>{cur.set.pad=!cur.set.pad;layout();save()};$('exit').onclick=quit;
 $('add').onclick=()=>$('file').click();$('file').onchange=e=>{const f=[...e.target.files];e.target.value='';if(f.length)addFiles(f)};
 addEventListener('blur',releaseAll);document.addEventListener('visibilitychange',()=>document.hidden&&releaseAll());
